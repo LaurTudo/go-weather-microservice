@@ -25,6 +25,9 @@ Dockerfile   – Multi-stage build
 ## Run Locally
 
 ```bash
+# Set your environment variable - from weatherapi.com
+export WEATHER_API_KEY="your_api_key_here"
+
 # CLI mode
 go run . --city=Prague
 
@@ -35,7 +38,10 @@ curl http://localhost:8080/weather?city=Prague
 Docker
 
 docker build -t go-weather .
-docker run -p 8080:8080 go-weather --mode=server
+AND
+docker run -e WEATHER_API_KEY="your_api_key_here" -p 8080:8080 weather-service --mode=server
+OR
+docker run -e WEATHER_API_KEY="your_api_key_here" weather-service --mode=cli --city=Prague
 
 Kubernetes (kind)
 

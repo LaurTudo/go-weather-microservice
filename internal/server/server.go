@@ -65,7 +65,7 @@ func RunServer(apiKey string) {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	fmt.Println("Server running on http://localhost:8080")
+	fmt.Println("Server running on http://localhost:8080/weather?city=<city>")
 	if err := http.ListenAndServe(":8080", nil); err != nil {
 		fmt.Println("Server error:", err)
 	}

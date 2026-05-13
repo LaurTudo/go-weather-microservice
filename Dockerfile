@@ -17,10 +17,8 @@ COPY --from=builder /app/weather-service .
 # execution perm needed
 RUN chmod +x weather-service
 
-EXPOSE 8080
-
 # set the binary as entry point
 ENTRYPOINT ["./weather-service"]
 
-# default args
-CMD ["--mode", "server"]
+# default args - run in CLI mode
+CMD ["--mode", "cli"]
