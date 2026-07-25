@@ -1,54 +1,126 @@
 # Go Weather Microservice
 
-A lightweight **Go-based weather microservice** with both **CLI** and **REST API** modes — fully containerized and deployable on **Kubernetes**, with **Terraform** and **GitHub Actions** support.
+A simple Go project that can be used as a CLI tool, a REST API server, and later as a Docker/Kubernetes service.
 
-## Features
+## CLI usage
 
-- Developed in **Go** — dual mode:
-  - CLI for quick forecasts
-  - REST API server (`/weather?city=Prague`)
-- **Dockerized** for consistent builds
-- **Kubernetes manifests** for local orchestration (via `kind`)
-- **Terraform IaC** (Kubernetes provider)
-- **GitHub Actions CI/CD** (build, test, lint, deploy)
-- Optional **monitoring** (Prometheus & Grafana)
-- 100% **cloud-native**, works fully **locally** and offline
+### 1) Get an API key
+Create a free account at https://www.weatherapi.com and copy your API key.
 
-## Structure
+### 2) Set the API key
+You can use either of these options:
 
-cmd/         – CLI entry point  
-internal/    – Core logic (API client, models, server)  
-deploy/      – Kubernetes manifests (Deployment, Service, Secret)  
-Dockerfile   – Multi-stage build  
-
-
-## Run Locally
+Option A: create a file named `secrets.env` in the project root:
 
 ```bash
-# Set your environment variable - from weatherapi.com
+WEATHER_API_KEY=your_api_key_here
+```
+
+Option B: export it directly in your shell:
+
+```bash
 export WEATHER_API_KEY="your_api_key_here"
+```
 
-# CLI mode
+The app will automatically load `secrets.env` if it exists.
+
+### 3) Run the CLI
+From the project root:
+
+```bash
 go run . --city=Prague
+```
 
-# Server mode
+You can also use the default city:
+
+```bash
+go run .
+```
+
+### 4) Example output
+The CLI prints the current weather and the forecast for the rest of the day.
+
+## Run as server
+
+```bash
 go run . --mode=server
-curl http://localhost:8080/weather?city=Prague
+```
 
-Docker
+Then open:
 
-docker build -t go-weather .
-AND
-docker run -e WEATHER_API_KEY="your_api_key_here" -p 8080:8080 weather-service --mode=server
-OR
-docker run -e WEATHER_API_KEY="your_api_key_here" weather-service --mode=cli --city=Prague
+```bash
+http://localhost:8080/weather?city=Prague
+```
 
-Kubernetes (kind)
+## Docker
 
+### Build the image
+
+```bash
+docker build -t go-weather-microservice .
+```
+
+### Run the CLI in a container
+
+```bash
+docker run --rm -e WEATHER_API_KEY="your_api_key_here" go-weather-microservice --city=Prague
+```
+
+### Run the server in a container
+
+```bash
+docker run --rm -p 8080:8080 -e WEATHER_API_KEY="your_api_key_here" go-weather-microservice --mode=server
+```
+
+Then open:
+
+```bash
+http://localhost:8080/weather?city=Prague
+```
+
+## Kubernetes
+
+For a local Kubernetes cluster such as `kind`, you can use the manifests from the `deploy/` folder.
+
+### 1) Build the image
+
+```bash
+docker build -t go-weather:latest .
+```
+
+If you are using `kind`, load it into the cluster:
+
+```bash
+kind load docker-image go-weather:latest
+```
+
+### 2) Apply the manifests
+
+```bash
 kubectl apply -f deploy/secret.yaml
 kubectl apply -f deploy/deployment.yaml
 kubectl apply -f deploy/service.yaml
-kubectl port-forward service/go-weather-service 8080:8080
-kubectl get pods
+```
 
-Access at: http://localhost:<NodePort>/weather?city=Prague
+> The secret manifest already contains a sample value. Replace it with your own real API key before using it in a real environment.
+
+### 3) Check the resources
+
+```bash
+kubectl get pods
+kubectl get svc
+```
+
+### 4) Access the app
+
+Because the service is of type `ClusterIP`, access it locally with port-forwarding:
+
+```bash
+kubectl port-forward service/go-weather-service 8080:8080
+```
+
+Then open:
+
+```bash
+http://localhost:8080/weather?city=Prague
+```
