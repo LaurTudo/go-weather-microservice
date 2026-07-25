@@ -1,6 +1,6 @@
 # Go Weather Microservice
 
-A simple Go project that can be used as a CLI tool, a REST API server, and later as a Docker/Kubernetes service.
+Go project that can be used as a CLI tool, a REST API server, and later as a Docker/Kubernetes service.
 
 ## CLI usage
 
