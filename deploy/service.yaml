@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Service
 metadata:
+  labels:
+    app: go-weather
   name: go-weather-service
 spec:
-  type: NodePort
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
   selector:
     app: go-weather
-  ports:
-    - protocol: TCP
-      port: 8080        # service port, intern
-      targetPort: 8080  # container port
-      nodePort: 30000   # port for ext access
