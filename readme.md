@@ -64,3 +64,7 @@ Open:
 ```bash
 http://localhost:8080/weather?city=Prague
 ```
+
+## Controller / Operator - work in progress
+
+Controller / operator support is currently in progress.
