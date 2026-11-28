@@ -1,0 +1,162 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files are not gofmt-ed:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Output is saved to a file so a later job (AI failure analysis) can read it.
+      - name: go test
+        shell: bash
+        run: go test ./... -race -count=1 -coverprofile=coverage.out -v 2>&1 | tee test-output.log
+
+      - name: Coverage summary
+        if: always() && hashFiles('coverage.out') != ''
+        shell: bash
+        run: |
+          echo '### Coverage' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          go tool cover -func=coverage.out | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            test-output.log
+            coverage.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-kind:
+    name: E2E deploy (kind)
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: go-weather:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+
+      - name: Load image into kind
+        run: kind load docker-image go-weather:latest --name ci
+
+      - name: Deploy
+        run: |
+          # deploy/secret.yaml holds a placeholder; /healthz does not need a real key
+          kubectl create secret generic weather-secret --from-literal=WEATHER_API_KEY=ci-dummy-key
+          kubectl apply -f deploy/deployment.yaml -f deploy/service.yaml
+          kubectl rollout status deployment/go-weather --timeout=120s
+
+      - name: Smoke test /healthz
+        shell: bash
+        run: |
+          kubectl port-forward service/go-weather-service 8080:8080 &
+          for i in $(seq 1 15); do
+            if curl -fsS http://localhost:8080/healthz; then echo; exit 0; fi
+            sleep 2
+          done
+          echo "::error::/healthz did not respond"
+          exit 1
+
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          kubectl get all -o wide
+          kubectl describe deployment/go-weather
+          kubectl logs deployment/go-weather --all-containers --tail=200 || true
+
+  publish:
+    name: Publish image (GHCR)
+    needs: [e2e-kind]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
