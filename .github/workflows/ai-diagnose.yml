@@ -1,0 +1,132 @@
+name: AI failure diagnosis
+
+# Runs after the "CI/CD" workflow fails on a pull request. workflow_run executes
+# in the context of the default branch (trusted code, access to secrets and
+# OIDC), even when the PR comes from a fork. PR code is never checked out or
+# executed here; logs and the diff are only read and sent to the model as data.
+on:
+  workflow_run:
+    workflows: ["CI/CD"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of a failed CI/CD run to diagnose"
+        required: true
+      pr_number:
+        description: "PR to comment on (leave empty to only write the job summary)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-diagnose-${{ github.event.workflow_run.head_sha || inputs.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  diagnose:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.event == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read        # read logs and artifacts of the failed run
+      pull-requests: write # comment on the PR
+      issues: write        # PR comments use the issues API
+      id-token: write      # OIDC token for AWS
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      # Default branch only: the tool that talks to AWS is trusted code.
+      - uses: actions/checkout@v4
+
+      - name: Resolve run and PR
+        id: ctx
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          WR_RUN_ID: ${{ github.event.workflow_run.id }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          IN_RUN_ID: ${{ inputs.run_id }}
+          IN_PR: ${{ inputs.pr_number }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            run_id="$IN_RUN_ID"
+            pr="$IN_PR"
+          else
+            run_id="$WR_RUN_ID"
+            pr="$WR_PR"
+            # pull_requests is empty for PRs from forks: look the PR up by commit SHA.
+            if [ -z "$pr" ]; then
+              pr=$(gh pr list --repo "$REPO" --state open --search "$WR_HEAD_SHA" \
+                     --json number --jq '.[0].number // empty')
+            fi
+          fi
+          [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::invalid run id"; exit 1; }
+          [[ -z "$pr" || "$pr" =~ ^[0-9]+$ ]] || { echo "::error::invalid PR number"; exit 1; }
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "run_url=${GITHUB_SERVER_URL}/${REPO}/actions/runs/${run_id}" >> "$GITHUB_OUTPUT"
+          echo "Run: $run_id, PR: ${pr:-none}"
+
+      - name: Collect failure context
+        shell: bash
+        env:
+          RUN_ID: ${{ steps.ctx.outputs.run_id }}
+          PR: ${{ steps.ctx.outputs.pr }}
+        run: |
+          mkdir -p ctx
+          gh run view "$RUN_ID" --repo "$REPO" --log-failed > ctx/failed.log || true
+          gh run download "$RUN_ID" --repo "$REPO" -n test-results -D ctx/test-results || true
+          if [ -n "$PR" ]; then
+            gh pr diff "$PR" --repo "$REPO" > ctx/pr.diff || true
+          fi
+          wc -c ctx/failed.log ctx/pr.diff ctx/test-results/* 2>/dev/null || true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/ai-diagnose/go.mod
+          cache-dependency-path: tools/ai-diagnose/go.sum
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Ask the model
+        working-directory: tools/ai-diagnose
+        env:
+          BEDROCK_MODEL_ID: ${{ secrets.BEDROCK_MODEL_ID }}
+          RUN_URL: ${{ steps.ctx.outputs.run_url }}
+        run: |
+          go run . \
+            -logs "$GITHUB_WORKSPACE/ctx/failed.log" \
+            -test-log "$GITHUB_WORKSPACE/ctx/test-results/test-output.log" \
+            -diff "$GITHUB_WORKSPACE/ctx/pr.diff" \
+            -run-url "$RUN_URL" \
+            -out "$GITHUB_WORKSPACE/comment.md"
+          cat "$GITHUB_WORKSPACE/comment.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update PR comment
+        if: steps.ctx.outputs.pr != ''
+        shell: bash
+        env:
+          PR: ${{ steps.ctx.outputs.pr }}
+        run: |
+          existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-diagnose -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md > /dev/null
+            echo "Updated comment $existing on PR #$PR"
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+            echo "Created comment on PR #$PR"
+          fi
